@@ -50,3 +50,14 @@ checkpoint/
 
 # Ignore generated sample .wav files
 **/*.wav
+
+# Ignore datasets, preprocessed tensors, model checkpoints, and cloned vendor repos
+NileTTS-dataset/
+data/
+vendor/
+*.parquet
+outputs/**/ckpt_*/
+outputs/**/final_adapter/
+outputs/**/tb/
+*.pt
+*.safetensors
