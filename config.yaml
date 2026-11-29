@@ -1,0 +1,102 @@
+# Unified configuration for Egyptian Arabic Chatterbox Multilingual fine-tuning
+
+seed: 42
+
+paths:
+  dataset_dir: "NileTTS-dataset/NileTTS-dataset"
+  train_csv: "NileTTS-dataset/NileTTS-dataset/metadata_train.csv"
+  eval_csv: "NileTTS-dataset/NileTTS-dataset/metadata_eval.csv"
+  checkpoint_dir: "checkpoint"
+  processed_dir: "data/processed"
+  processed_wavs_dir: "data/processed/wavs"
+  preprocessed_pt_dir: "data/processed/pt"
+  outputs_dir: "outputs"
+
+model:
+  language_id: "ar"
+  new_vocab_size: 2454
+  start_text_token: 255
+  stop_text_token: 0
+  start_speech_token: 6561
+  stop_speech_token: 6562
+  s3_sample_rate: 16000
+  s3gen_sample_rate: 24000
+  s3_token_rate: 25
+
+data:
+  val_ratio: 0.10
+  max_text_len: 256
+  max_speech_len: 850          # 849 audio tokens + 1 stop token = 33.96 s at 25 tok/s
+  max_clip_duration_sec: 33.0  # Target split threshold before hitting max_speech_len
+  min_clip_duration_sec: 0.8
+  prompt_duration_sec: 3.0
+  silence_db_threshold: -45.0
+  long_silence_sec: 1.5
+  cps_min: 4.0
+  cps_max: 30.0
+  clipping_threshold: 0.999
+  review_sample_size: 100
+  ref_clip_min_sec: 6.0
+  ref_clip_max_sec: 10.0
+
+training:
+  is_lora: true
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  lora_target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+    - "spkr_enc"
+  lora_modules_to_save:
+    - "text_emb"
+    - "text_head"
+  batch_size: 1
+  grad_accum: 16
+  learning_rate: 1.0e-4
+  num_epochs: 10
+  save_steps: 500
+  logging_steps: 25
+  save_total_limit: 3
+  bf16: true
+  gradient_checkpointing: true
+  dataloader_num_workers: 0
+
+smoke_test:
+  num_clips: 20
+  steps_before_resume: 100
+  total_steps: 200
+  batch_size: 2
+  grad_accum: 2
+  learning_rate: 2.0e-4
+  drop_cond_prob: 0.0
+  output_dir: "outputs/phase2_smoke"
+  num_eval_samples: 3
+
+pilot:
+  target_hours: 4.0
+  val_target_hours: 0.5
+  max_steps: 150
+  eval_every_steps: 50
+  batch_size: 1
+  grad_accum: 16
+  learning_rate: 1.0e-4
+  warmup_steps: 20
+  drop_cond_prob: 0.2
+  output_dir: "outputs/phase3_pilot"
+  unseen_sentences:
+    - "أهلا بيكم في حلقة جديدة النهارده هنتكلم عن موضوع مهم جدا في حياتنا اليومية."
+    - "لو سمحت ممكن تقولي السعر بعد الخصم كام بالظبط بالجنيه المصري؟"
+    - "الدكتور قالي لازم تاخد الدوا ده مرتين في اليوم بعد الأكل."
+    - "أنا مستنيك قدام المحطة الساعة خمسة ونص متتأخرش عليا."
+    - "البرنامج ده بيستخدم الذكاء الاصطناعي عشان يحول الكلام المكتوب لصوت طبيعي."
+    - "يا ترى الجو عامل إيه النهارده في إسكندرية؟ سمعت إن فيه هوا جامد."
+    - "عشان تفتح حساب جديد محتاج البطاقة الشخصية وإثبات دخل ساري."
+    - "بصراحة الخدمة كانت سريعة جدا والناس هناك محترمين أوي."
+    - "ممكن تبعتلي اللوكيشن على الواتساب عشان أعرف أوصل بسهولة؟"
+    - "ألف مبروك يا بطل تستاهل كل خير وربنا يوفقك في الخطوة الجاية."
