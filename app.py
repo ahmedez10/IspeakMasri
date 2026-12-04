@@ -3,8 +3,6 @@ import sys
 import io
 import re
 import wave
-import json
-import base64
 import threading
 import numpy as np
 import torch
@@ -13,7 +11,6 @@ from scipy.signal import lfilter
 from pathlib import Path
 import os
 import tempfile
-import shutil
 
 # Force UTF-8 output so Arabic in print() doesn't crash Windows terminals
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -70,17 +67,6 @@ def set_seed(seed: int):
         torch.cuda.manual_seed_all(seed)
     random.seed(seed)
     np.random.seed(seed)
-
-def numpy_to_wav_bytes(sr: int, arr: np.ndarray) -> bytes:
-    arr = np.clip(arr, -1.0, 1.0)
-    pcm = (arr * 32767).astype(np.int16)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
-    return buf.getvalue()
 
 # =============================
 # Audio reader (WAV, MP3, M4A, OGG, etc.)
@@ -347,83 +333,6 @@ def detect_voice_gender(audio_path: str) -> str:
     except Exception as e:
         print(f"Gender detection failed: {e}")
         return "unknown"
-
-# =============================
-# Audio Quality Scoring
-# =============================
-def score_audio_quality(sr: int, audio: np.ndarray, text_len: int) -> dict:
-    """
-    Score generated audio on signal-level heuristics.
-    Higher total = better. Used for Best-of-N selection.
-    """
-    scores = {}
-
-    # 1. Silence ratio — Egyptian speech: ideal 15-30%
-    frame_size   = int(sr * 0.025)
-    rms_threshold = 0.015
-    n_frames     = max(1, len(audio) // frame_size)
-    silent_frames = sum(
-        1 for i in range(n_frames)
-        if np.sqrt(np.mean(audio[i * frame_size:(i + 1) * frame_size] ** 2)) < rms_threshold
-    )
-    sil = silent_frames / n_frames
-    if 0.15 <= sil <= 0.30:
-        scores["silence"] = 1.0
-    elif sil > 0.50:
-        scores["silence"] = max(0.0, 1.0 - (sil - 0.30) * 3.0)
-    elif sil < 0.08:
-        scores["silence"] = max(0.5, 1.0 - (0.08 - sil) * 5.0)
-    else:
-        scores["silence"] = 0.75  # marginal range
-
-    # 2. Clipping
-    clip_ratio = int(np.sum(np.abs(audio) > 0.95)) / max(1, len(audio))
-    scores["clipping"] = max(0.0, 1.0 - clip_ratio * 1000)
-
-    # 3. Duration sanity
-    duration = len(audio) / sr
-    exp_min  = text_len / 8.0
-    exp_max  = text_len / 1.5
-    if exp_min <= duration <= exp_max:
-        scores["duration"] = 1.0
-    elif duration < exp_min * 0.5 or duration > exp_max * 2:
-        scores["duration"] = 0.2
-    else:
-        scores["duration"] = 0.6
-
-    # 4. RMS smoothness (low CoV = natural pacing)
-    window   = int(sr * 0.1)
-    n_win    = max(1, len(audio) // window)
-    rms_vals = [np.sqrt(np.mean(audio[i * window:(i + 1) * window] ** 2)) for i in range(n_win)]
-    rms_arr  = np.array(rms_vals)
-    if rms_arr.mean() > 0:
-        cv = float(rms_arr.std() / rms_arr.mean())
-        scores["smoothness"] = max(0.0, 1.0 - cv * 0.8)
-    else:
-        scores["smoothness"] = 0.0
-
-    # 5. Spectral — ZCR proxy for speech vs. noise
-    zcr_values = []
-    for i in range(n_frames):
-        frame = audio[i * frame_size:(i + 1) * frame_size]
-        if len(frame) < 2:
-            continue
-        crossings = int(np.sum(np.abs(np.diff(np.sign(frame))) > 0))
-        zcr_values.append(crossings / len(frame) * sr)
-    if zcr_values:
-        mzcr = float(np.median(zcr_values))
-        if 500 < mzcr < 4000:
-            scores["spectral"] = 1.0
-        elif mzcr >= 4000:
-            scores["spectral"] = max(0.0, 1.0 - (mzcr - 4000) / 8000)
-        else:
-            scores["spectral"] = 0.7
-    else:
-        scores["spectral"] = 0.5
-
-    weights = {"silence": 0.30, "smoothness": 0.25, "duration": 0.20, "clipping": 0.15, "spectral": 0.10}
-    scores["total"] = round(sum(scores[k] * weights[k] for k in weights), 4)
-    return scores
 
 def _cleanup(*paths):
     for p in paths:

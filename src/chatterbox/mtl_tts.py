@@ -218,6 +218,7 @@ class ChatterboxMultilingualTTS:
         # These files are from ResembleAI/chatterbox (base model)
         _base_files = [
             "ve.pt",
+            "t3_mtl23ls_v2.safetensors",
             "s3gen.pt",
             "grapheme_mtl_merged_expanded_v1.json",
             "Cangjie5_TC.json",

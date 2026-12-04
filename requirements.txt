@@ -1,23 +1,24 @@
-# Install PyTorch + torchaudio first for your GPU/CUDA version from https://pytorch.org/get-started/locally/
-# Web UI (Hugging Face Spaces Gradio + ZeroGPU)
+# Hugging Face Spaces (Gradio + ZeroGPU)
 gradio==5.29.0
 spaces
 
-# Audio & ML dependencies
-numpy==1.26.0
+# PyTorch & Audio
+torch==2.6.0
+torchaudio==2.6.0
+numpy>=1.26.0,<2.3
+scipy
+soundfile
 resampy==0.4.3
 librosa==0.10.0
+
+# Chatterbox dependencies
 s3tokenizer
 transformers==4.46.3
 diffusers==0.29.0
 omegaconf==2.3.0
 resemble-perth==1.0.1
-silero-vad==5.1.2
 conformer==0.3.2
 safetensors
 huggingface_hub
 tqdm
-
-# Optional language-specific dependencies
-# Uncomment the ones you need for specific languages:
-# dicta-onnx>=0.1.0     # For Hebrew diacritization
+pyyaml
