@@ -100,3 +100,36 @@ pilot:
     - "بصراحة الخدمة كانت سريعة جدا والناس هناك محترمين أوي."
     - "ممكن تبعتلي اللوكيشن على الواتساب عشان أعرف أوصل بسهولة؟"
     - "ألف مبروك يا بطل تستاهل كل خير وربنا يوفقك في الخطوة الجاية."
+
+full_training:
+  strategy: "lora"             # "lora" | "partial" | "full"
+  partial_unfreeze_layers: 6   # Used only if strategy == "partial"
+  batch_size: 2                # Use 1 on 8GB, 2-4 on Colab T4/L4/A100
+  grad_accum: 8                # Effective batch = 16
+  learning_rate: 1.0e-4        # Use 1.0e-4 for LoRA, 2.0e-5 for partial, 1.0e-5 for full
+  warmup_steps: 100
+  num_epochs: 5
+  eval_every_steps: 250
+  save_every_steps: 250
+  early_stopping_patience: 4   # Stop after 4 evals with no val_loss improvement
+  save_total_limit: 3          # Keep only 3 rolling checkpoints (best_model is always kept)
+  drop_cond_prob: 0.2
+  output_dir: "outputs/phase4_full"
+
+evaluation:
+  namaa_repo_id: "NAMAA-Space/NAMAA-Egyptian-TTS"
+  asr_model: "large-v3"
+  max_eval_samples: 200        # Set null to run all eval utterances
+  extra_sentences_file: "data/eval_50_sentences.json"
+  blind_listening_samples: 30
+  output_dir: "outputs/phase5_eval"
+
+inference:
+  merged_t3_path: "outputs/phase6_delivery/t3_egyptian_merged.safetensors"
+  max_chunk_chars: 180
+  crossfade_ms: 25
+  temperature: 0.7
+  cfg_weight: 0.5
+  exaggeration: 0.5
+  repetition_penalty: 2.0
+  min_p: 0.05

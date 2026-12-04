@@ -1,0 +1,26 @@
+# Pinned dependencies for Egyptian Arabic Chatterbox fine-tuning & evaluation
+torch==2.6.0
+torchaudio==2.6.0
+transformers==4.46.3
+diffusers==0.29.0
+peft==0.17.1
+accelerate==1.2.1
+safetensors==0.8.0
+huggingface_hub==0.36.2
+s3tokenizer
+resemble-perth==1.0.1
+conformer==0.3.2
+omegaconf==2.3.0
+librosa==0.10.0
+resampy==0.4.3
+soundfile==0.14.0
+numpy==2.5.5
+scipy==1.16.3
+pandas==3.0.6
+matplotlib==3.10.0
+tensorboard==2.18.0
+pyyaml==6.0.2
+tqdm==4.70.1
+pytest==8.3.4
+faster-whisper==1.1.0
+jiwer==3.1.0
