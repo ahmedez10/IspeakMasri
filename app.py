@@ -20,53 +20,49 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True)
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace", line_buffering=True)
 
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
+import gradio as gr
 try:
-    from fastapi import FastAPI, UploadFile, File, Form
-    from fastapi.responses import FileResponse, Response
-    from fastapi.staticfiles import StaticFiles
-    import uvicorn
+    import spaces
 except ImportError:
-    print("=" * 60)
-    print("  Missing dependencies. Install with:")
-    print("    pip install fastapi uvicorn python-multipart")
-    print("=" * 60)
-    sys.exit(1)
+    class _SpacesFallback:
+        @staticmethod
+        def GPU(*args, **kwargs):
+            return lambda fn: fn
+    spaces = _SpacesFallback()
 
 from src.chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-# =============================
-# Runtime / Device
-# =============================
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-print(f"Running on device: {DEVICE}")
-
+# ZeroGPU allocates CUDA only inside @spaces.GPU calls, never at import time.
+DEVICE = "cpu"
 MODEL = None
 _MODEL_LOAD_ERROR = None
 _MODEL_LOCK = threading.Lock()
 _APP_DIR = Path(__file__).parent
 DEFAULT_VOICE_PATH = _APP_DIR / "female_voice.wav"
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB cap on uploaded reference audio
 
 def default_audio_path():
     return str(DEFAULT_VOICE_PATH) if DEFAULT_VOICE_PATH.exists() else None
 
 def get_or_load_model():
-    global MODEL, _MODEL_LOAD_ERROR
+    global MODEL, _MODEL_LOAD_ERROR, DEVICE
+    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
     if MODEL is None:
         if _MODEL_LOAD_ERROR is not None:
             raise RuntimeError(f"Model unavailable: {_MODEL_LOAD_ERROR}")
-        print("Loading model from checkpoint/ ...")
-        MODEL = ChatterboxMultilingualTTS.from_local(_APP_DIR / "checkpoint", DEVICE)
-        print("Model loaded successfully!")
+        ckpt_dir = _APP_DIR / "checkpoint"
+        if ckpt_dir.exists():
+            MODEL = ChatterboxMultilingualTTS.from_local(ckpt_dir, DEVICE)
+        else:
+            MODEL = ChatterboxMultilingualTTS.from_pretrained(DEVICE)
+        for merged_name in (
+            _APP_DIR / "checkpoint" / "t3_egyptian_merged.safetensors",
+            _APP_DIR / "outputs" / "phase6_delivery" / "t3_egyptian_merged.safetensors",
+        ):
+            if merged_name.exists():
+                from safetensors.torch import load_file
+                MODEL.t3.load_state_dict(load_file(str(merged_name), device=DEVICE))
+                break
     return MODEL
-
-try:
-    get_or_load_model()
-except Exception as e:
-    _MODEL_LOAD_ERROR = f"{type(e).__name__}: {e}"
-    print(f"CRITICAL: Failed to load model. Error: {_MODEL_LOAD_ERROR}")
 
 def set_seed(seed: int):
     torch.manual_seed(seed)
@@ -429,362 +425,114 @@ def score_audio_quality(sr: int, audio: np.ndarray, text_len: int) -> dict:
     scores["total"] = round(sum(scores[k] * weights[k] for k in weights), 4)
     return scores
 
-# =============================
-# Shared: save uploaded audio
-# =============================
-def _save_upload(audio: UploadFile, max_bytes: int | None = None) -> str:
-    """Save an UploadFile to a temp file, enforcing a size cap."""
-    limit = MAX_UPLOAD_BYTES if max_bytes is None else max_bytes
-    suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    total = 0
-    try:
-        while True:
-            chunk = audio.file.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise ValueError(f"Upload exceeds {max(1, limit // (1024 * 1024))} MB limit")
-            tmp.write(chunk)
-        tmp.close()
-        return tmp.name
-    except Exception:
-        tmp.close()
-        _cleanup(tmp.name)
-        raise
-
-def _resolve_audio_path(audio: UploadFile, default_fn) -> tuple:
-    """
-    Returns (raw_tmp_path_or_None, audio_path_for_model, prep_tmp_path_or_None).
-    Caller must delete both raw and prep paths when done.
-    """
-    raw_tmp = None
-    prep_tmp = None
-
-    if audio and audio.filename:
-        raw_tmp = _save_upload(audio)
-        raw_path = raw_tmp
-    else:
-        raw_path = default_fn()
-
-    if raw_path:
-        prep_tmp = preprocess_reference_audio(raw_path, target_sr=24000, target_duration=8.0)
-        if prep_tmp == raw_path:
-            prep_tmp = None   # failed gracefully, no extra file
-        audio_path = prep_tmp if prep_tmp else raw_path
-    else:
-        audio_path = None
-
-    return raw_tmp, audio_path, prep_tmp
-
 def _cleanup(*paths):
     for p in paths:
         if p:
-            try: os.unlink(p)
-            except OSError: pass
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
-# =============================
-# Core generation helper
-# =============================
+
 def _generate_chunked(model, text: str, audio_path, gen_kwargs: dict) -> np.ndarray:
-    """
-    Split text into short chunks, generate each one, crossfade-concatenate.
-    Assumes caller already holds `_MODEL_LOCK`.
-    """
+    """Split text into short chunks, generate each one, crossfade-concatenate."""
     chunks = split_into_chunks(text, max_chars=120)
-    print(f"  Generating {len(chunks)} chunk(s): {[c[:25] + '…' if len(c) > 25 else c for c in chunks]}")
-
     audio_chunks = []
     for i, chunk in enumerate(chunks):
         kw = dict(gen_kwargs)
         if i == 0 and audio_path:
             kw["audio_prompt_path"] = audio_path
         wav = model.generate(chunk, language_id="ar", **kw)
-        audio_chunks.append(wav.squeeze(0).numpy())
-
+        audio_chunks.append(wav.squeeze(0).cpu().numpy())
     return crossfade_concat(audio_chunks, model.sr, fade_ms=25)
 
-def _error_json(msg: str, status_code: int = 400) -> Response:
-    return Response(
-        content=json.dumps({"error": msg}, ensure_ascii=False),
-        status_code=status_code,
-        media_type="application/json",
+
+@spaces.GPU(duration=120)
+def synthesize_gradio(
+    text: str,
+    ref_audio_path: str | None,
+    exaggeration: float = 0.5,
+    temperature: float = 0.7,
+    cfg_weight: float = 0.5,
+    seed: int = 0,
+):
+    """ZeroGPU-compatible Gradio synthesis handler."""
+    text = (text or "").strip()
+    if not text:
+        raise gr.Error("اكتب نص مصري الأول.")
+    if len(text) > 500:
+        raise gr.Error("النص طويل شوية، الحد الأقصى 500 حرف.")
+
+    try:
+        from src.pipeline.text_normalizer import normalize_egyptian_text
+        text = normalize_egyptian_text(text)
+    except Exception:
+        pass
+
+    model = get_or_load_model()
+    raw_path = ref_audio_path or default_audio_path()
+    prep_tmp = None
+    try:
+        if raw_path:
+            prep_tmp = preprocess_reference_audio(raw_path, target_sr=24000, target_duration=8.0)
+            if prep_tmp == raw_path:
+                prep_tmp = None
+            audio_path = prep_tmp if prep_tmp else raw_path
+        else:
+            audio_path = None
+
+        with _MODEL_LOCK:
+            if int(seed) > 0:
+                set_seed(int(seed))
+            gen_kwargs = {
+                "exaggeration": float(exaggeration),
+                "temperature": float(temperature),
+                "cfg_weight": float(cfg_weight),
+                "repetition_penalty": 2.5,
+                "min_p": 0.02,
+            }
+            wav_np = _generate_chunked(model, text, audio_path, gen_kwargs)
+            wav_np = postprocess_audio(wav_np, model.sr)
+            pcm = (np.clip(wav_np, -1.0, 1.0) * 32767).astype(np.int16)
+            return model.sr, pcm
+    finally:
+        _cleanup(prep_tmp)
+
+
+with gr.Blocks(title="IspeakMasri — أنا بتكلم مصري") as demo:
+    gr.Markdown(
+        "<div dir='rtl'><h1>أنا بتكلم مصري — IspeakMasri</h1>"
+        "<p>تحويل النص المصري لصوت طبيعي واستنساخ الصوت باستخدام Chatterbox Multilingual على ZeroGPU.</p></div>"
+    )
+    with gr.Row():
+        with gr.Column(scale=2):
+            text_in = gr.Textbox(
+                label="النص المصري",
+                placeholder="اكتب هنا بالعامية المصرية... مثال: إزيك يا باشا؟ عامل إيه النهارده!",
+                lines=4,
+                rtl=True,
+            )
+            ref_in = gr.Audio(
+                label="صوت مرجعي للاستنساخ (اختياري)",
+                type="filepath",
+                sources=["upload", "microphone"],
+                value=default_audio_path(),
+            )
+            with gr.Accordion("إعدادات الصوت", open=False):
+                exag_in = gr.Slider(0.1, 1.5, value=0.5, step=0.05, label="التعبير (Exaggeration)")
+                temp_in = gr.Slider(0.1, 1.2, value=0.7, step=0.05, label="التنوّع (Temperature)")
+                cfg_in = gr.Slider(0.0, 1.0, value=0.5, step=0.05, label="الالتزام بالنص (CFG Weight)")
+                seed_in = gr.Number(value=0, precision=0, label="Seed (0 = عشوائي)")
+            btn = gr.Button("حوّل النص لصوت", variant="primary")
+        with gr.Column(scale=1):
+            audio_out = gr.Audio(label="الصوت الناتج", type="numpy")
+
+    btn.click(
+        fn=synthesize_gradio,
+        inputs=[text_in, ref_in, exag_in, temp_in, cfg_in, seed_in],
+        outputs=[audio_out],
     )
 
-# =============================
-# FastAPI
-# =============================
-app = FastAPI(title="IspeakMasri")
 
-_STATIC_DIR = _APP_DIR / "static"
-_STATIC_DIR.mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
-
-@app.get("/")
-async def index():
-    return FileResponse(str(_STATIC_DIR / "index.html"), media_type="text/html")
-
-@app.get("/api/default-voice")
-async def get_default_voice():
-    p = default_audio_path()
-    if p:
-        return FileResponse(p, media_type="audio/wav")
-    return Response(status_code=404)
-
-@app.post("/api/detect-gender")
-def api_detect_gender(audio: UploadFile = File(...)):
-    """Detect gender from any supported uploaded audio file."""
-    tmp_path = None
-    try:
-        tmp_path = _save_upload(audio)
-        gender = detect_voice_gender(tmp_path)
-        return {"gender": gender}
-    except ValueError as e:
-        return _error_json(str(e), 400)
-    except Exception as e:
-        print(f"detect-gender error: {e}")
-        return {"gender": "unknown"}
-    finally:
-        _cleanup(tmp_path)
-
-
-@app.post("/api/generate")
-def api_generate(
-    text: str = Form(...),
-    exaggeration: float = Form(0.5),
-    temperature: float = Form(0.8),
-    seed: int = Form(0),
-    cfg_weight: float = Form(0.5),
-    repetition_penalty: float = Form(2.5),
-    min_p: float = Form(0.02),
-    audio: UploadFile = File(None),
-):
-    """Single generation with preprocessed reference, chunking, and post-processing."""
-    text = (text or "").strip()
-    if not text:
-        return _error_json("اكتب حاجة الأول", 400)
-    if len(text) > 300:
-        return _error_json("النص طويل شوية، الحد الأقصى 300 حرف", 400)
-
-    raw_tmp = prep_tmp = None
-    try:
-        model = get_or_load_model()
-        raw_tmp, audio_path, prep_tmp = _resolve_audio_path(audio, default_audio_path)
-
-        actual_seed = seed if seed else random.randint(1, 999999)
-        gen_kwargs = {
-            "exaggeration": exaggeration,
-            "temperature": temperature,
-            "cfg_weight": cfg_weight,
-            "repetition_penalty": repetition_penalty,
-            "min_p": min_p,
-        }
-
-        with _MODEL_LOCK:
-            set_seed(actual_seed)
-            wav_np = _generate_chunked(model, text[:300], audio_path, gen_kwargs)
-
-        wav_np = postprocess_audio(wav_np, model.sr)
-        return Response(content=numpy_to_wav_bytes(model.sr, wav_np), media_type="audio/wav")
-
-    except ValueError as e:
-        return _error_json(str(e), 400)
-    except RuntimeError as e:
-        return _error_json(str(e), 503)
-    except Exception as e:
-        print(f"ERROR: {type(e).__name__}: {e}")
-        return _error_json("حصلت مشكلة، جرّب تاني", 500)
-    finally:
-        _cleanup(raw_tmp, prep_tmp)
-
-
-@app.post("/api/generate-best")
-def api_generate_best(
-    text: str = Form(...),
-    exaggeration: float = Form(0.5),
-    temperature: float = Form(0.8),
-    seed: int = Form(0),
-    cfg_weight: float = Form(0.5),
-    count: int = Form(5),
-    repetition_penalty: float = Form(2.5),
-    min_p: float = Form(0.02),
-    audio: UploadFile = File(None),
-):
-    """Generate N candidates with parameter jittering, score each, return ranked JSON."""
-    text = (text or "").strip()
-    if not text:
-        return _error_json("اكتب حاجة الأول", 400)
-    if len(text) > 300:
-        return _error_json("النص طويل شوية", 400)
-
-    count = min(max(count, 2), 7)
-    raw_tmp = prep_tmp = None
-    try:
-        model = get_or_load_model()
-        raw_tmp, audio_path, prep_tmp = _resolve_audio_path(audio, default_audio_path)
-        base_seed    = seed if seed else random.randint(1, 999999)
-        text_trimmed = text[:300]
-        text_len     = len(text_trimmed)
-
-        jitter_offsets = [
-            {"exag":  0.00, "temp":  0.00, "cfg":  0.00},
-            {"exag": -0.10, "temp": -0.08, "cfg": +0.10},
-            {"exag": +0.12, "temp": +0.06, "cfg": -0.08},
-            {"exag": -0.15, "temp": +0.10, "cfg": +0.05},
-            {"exag": +0.18, "temp": -0.06, "cfg": -0.10},
-            {"exag": -0.05, "temp": +0.15, "cfg": +0.12},
-            {"exag": +0.08, "temp": -0.12, "cfg":  0.00},
-        ]
-
-        print(f"Generating {count} candidates for: '{text_trimmed[:40]}…'")
-
-        candidates = []
-        with _MODEL_LOCK:
-            conds_ready = False
-            for i in range(count):
-                try:
-                    set_seed(base_seed + i)
-                    j = jitter_offsets[i] if i < len(jitter_offsets) else jitter_offsets[0]
-
-                    gen_exag = max(0.1, min(2.0, exaggeration + j["exag"]))
-                    gen_temp = max(0.05, min(5.0, temperature   + j["temp"]))
-                    gen_cfg  = max(0.0,  min(1.0, cfg_weight   + j["cfg"]))
-
-                    gen_kwargs = {
-                        "exaggeration": gen_exag,
-                        "temperature":  gen_temp,
-                        "cfg_weight":   gen_cfg,
-                        "repetition_penalty": repetition_penalty,
-                        "min_p": min_p,
-                    }
-
-                    # Prepare speaker embeddings once, reuse across subsequent candidates
-                    prompt_for_call = audio_path if not conds_ready else None
-                    wav_np = _generate_chunked(model, text_trimmed, prompt_for_call, gen_kwargs)
-                    conds_ready = True
-
-                    wav_np = postprocess_audio(wav_np, model.sr)
-                    scores = score_audio_quality(model.sr, wav_np, text_len)
-                    wav_b64 = base64.b64encode(numpy_to_wav_bytes(model.sr, wav_np)).decode()
-
-                    candidates.append({
-                        "index": i,
-                        "seed":  base_seed + i,
-                        "params": {"exag": round(gen_exag, 3), "temp": round(gen_temp, 3), "cfg": round(gen_cfg, 3)},
-                        "scores": scores,
-                        "total_score": scores["total"],
-                        "duration": round(len(wav_np) / model.sr, 2),
-                        "audio_b64": wav_b64,
-                    })
-                    print(f"  #{i}: score={scores['total']:.3f} exag={gen_exag:.2f} temp={gen_temp:.2f} cfg={gen_cfg:.2f}")
-
-                except Exception as e:
-                    print(f"  #{i} failed: {e}")
-                    candidates.append({"index": i, "seed": base_seed + i, "error": str(e), "total_score": 0})
-
-        candidates.sort(key=lambda c: c.get("total_score", 0), reverse=True)
-        for rank, c in enumerate(candidates):
-            c["rank"] = rank
-            c["recommended"] = (rank == 0 and c.get("total_score", 0) > 0.3)
-
-        return Response(
-            content=json.dumps({"candidates": candidates}, ensure_ascii=False),
-            media_type="application/json",
-        )
-
-    except ValueError as e:
-        return _error_json(str(e), 400)
-    except RuntimeError as e:
-        return _error_json(str(e), 503)
-    except Exception as e:
-        print(f"ERROR in generate-best: {type(e).__name__}: {e}")
-        return _error_json("حصلت مشكلة، جرّب تاني", 500)
-    finally:
-        _cleanup(raw_tmp, prep_tmp)
-
-
-@app.post("/api/calibrate-voice")
-def api_calibrate_voice(
-    audio: UploadFile = File(None),
-    gender: str = Form("unknown"),
-):
-    """Quick voice calibration: 6 probes across param space on a short phrase."""
-    CALIBRATION_TEXT = "أهلاً وسهلاً، أنا سعيد إني أتكلم معاك."
-
-    CALIBRATION_PROBES = [
-        {"exag": 0.30, "temp": 0.65, "cfg": 0.55, "label": "calm-guided"},
-        {"exag": 0.40, "temp": 0.65, "cfg": 0.45, "label": "natural-mid"},
-        {"exag": 0.55, "temp": 0.65, "cfg": 0.40, "label": "expressive-free"},
-        {"exag": 0.35, "temp": 0.70, "cfg": 0.60, "label": "warm-guided"},
-        {"exag": 0.50, "temp": 0.60, "cfg": 0.35, "label": "expressive-stable"},
-        {"exag": 0.25, "temp": 0.70, "cfg": 0.65, "label": "gentle-tight"},
-    ]
-
-    if gender == "male":
-        for p in CALIBRATION_PROBES:
-            p["cfg"]  = min(1.0, p["cfg"]  + 0.08)
-            p["exag"] = max(0.1, p["exag"] - 0.05)
-
-    raw_tmp = prep_tmp = None
-    try:
-        model = get_or_load_model()
-        raw_tmp, audio_path, prep_tmp = _resolve_audio_path(audio, default_audio_path)
-        results = []
-        base_seed = random.randint(1, 999999)
-
-        with _MODEL_LOCK:
-            conds_ready = False
-            for i, probe in enumerate(CALIBRATION_PROBES):
-                try:
-                    set_seed(base_seed + i)
-                    gen_kwargs = {
-                        "exaggeration": probe["exag"],
-                        "temperature":  probe["temp"],
-                        "cfg_weight":   probe["cfg"],
-                        "repetition_penalty": 2.5,
-                        "min_p": 0.02,
-                    }
-                    prompt_for_call = audio_path if not conds_ready else None
-                    wav_np = _generate_chunked(model, CALIBRATION_TEXT, prompt_for_call, gen_kwargs)
-                    conds_ready = True
-
-                    wav_np = postprocess_audio(wav_np, model.sr)
-                    scores = score_audio_quality(model.sr, wav_np, len(CALIBRATION_TEXT))
-                    results.append({
-                        "label":  probe["label"],
-                        "params": {"exag": probe["exag"], "temp": probe["temp"], "cfg": probe["cfg"]},
-                        "score":  scores["total"],
-                        "scores": scores,
-                    })
-                    print(f"  Calibration {probe['label']}: {scores['total']:.3f}")
-                except Exception as e:
-                    print(f"  Calibration probe {i} failed: {e}")
-
-        if not results:
-            return _error_json("كل التجارب فشلت", 500)
-
-        best = max(results, key=lambda r: r["score"])
-        print(f"  Best: {best['label']} (score={best['score']:.3f})")
-
-        return Response(
-            content=json.dumps({"best": best, "all": results, "gender": gender}, ensure_ascii=False),
-            media_type="application/json",
-        )
-
-    except ValueError as e:
-        return _error_json(str(e), 400)
-    except RuntimeError as e:
-        return _error_json(str(e), 503)
-    except Exception as e:
-        print(f"ERROR in calibrate-voice: {type(e).__name__}: {e}")
-        return _error_json("حصلت مشكلة أثناء المعايرة", 500)
-    finally:
-        _cleanup(raw_tmp, prep_tmp)
-
-# =============================
-# Launch
-# =============================
 if __name__ == "__main__":
-    print("Starting IspeakMasri on http://localhost:7860")
-    uvicorn.run(app, host="0.0.0.0", port=7860)
+    demo.queue().launch()

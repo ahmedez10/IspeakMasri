@@ -1,8 +1,7 @@
 # Install PyTorch + torchaudio first for your GPU/CUDA version from https://pytorch.org/get-started/locally/
-# Web server & UI
-fastapi
-uvicorn
-python-multipart
+# Web UI (Hugging Face Spaces Gradio + ZeroGPU)
+gradio==5.29.0
+spaces
 
 # Audio & ML dependencies
 numpy==1.26.0

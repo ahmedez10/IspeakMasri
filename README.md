@@ -13,9 +13,9 @@ license: mit
 
 # IspeakMasri — أنا بتكلم مصري
 
-Egyptian Arabic Text-to-Speech & Voice Cloning studio built on **Chatterbox Multilingual TTS** (`ChatterboxMultilingualTTS`), served with a **FastAPI** backend and a custom RTL web interface.
+Egyptian Arabic Text-to-Speech & Voice Cloning studio built on **Chatterbox Multilingual TTS** (`ChatterboxMultilingualTTS`), served with a **Gradio** interface for Hugging Face Spaces (**ZeroGPU**).
 
-Runs fully offline from the local `checkpoint/` directory (`HF_HUB_OFFLINE=1` by default).
+Loads from local `checkpoint/` if present, otherwise downloads from Hugging Face Hub.
 
 ## Features
 

@@ -49,7 +49,7 @@ _fake_mtl = types.ModuleType("src.chatterbox.mtl_tts")
 _fake_mtl.ChatterboxMultilingualTTS = _FakeMTLClass
 sys.modules.setdefault("src.chatterbox.mtl_tts", _fake_mtl)
 
-from fastapi.testclient import TestClient  # noqa: E402
+import gradio as gr
 import app as masri_app  # noqa: E402
 
 
@@ -135,72 +135,38 @@ class TestAudioAndTextHelpers(unittest.TestCase):
                 os.unlink(prep_path)
 
 
-class TestApiRoutes(unittest.TestCase):
+class TestGradioApp(unittest.TestCase):
     def setUp(self):
         masri_app.MODEL = _DUMMY_MODEL
         masri_app._MODEL_LOAD_ERROR = None
         _DUMMY_MODEL.calls.clear()
         _DUMMY_MODEL.prompt_paths.clear()
-        self.client = TestClient(masri_app.app)
 
-    def test_generate_validation_and_success(self):
-        bad = self.client.post("/api/generate", data={"text": "   "})
-        self.assertEqual(bad.status_code, 400)
+    def test_synthesize_gradio_validation_and_success(self):
+        with self.assertRaises(gr.Error):
+            masri_app.synthesize_gradio("   ", None)
 
-        too_long = self.client.post("/api/generate", data={"text": "ا" * 301})
-        self.assertEqual(too_long.status_code, 400)
+        with self.assertRaises(gr.Error):
+            masri_app.synthesize_gradio("ا" * 501, None)
 
         wav_bytes = _make_wav_bytes(220.0, duration_s=0.6)
-        ok = self.client.post(
-            "/api/generate",
-            data={"text": "إزيك يا باشا، عامل إيه؟"},
-            files={"audio": ("voice.wav", wav_bytes, "audio/wav")},
-        )
-        self.assertEqual(ok.status_code, 200)
-        self.assertEqual(ok.headers["content-type"], "audio/wav")
-        self.assertTrue(ok.content.startswith(b"RIFF"))
-
-    def test_generate_best_reuses_speaker_conditionals(self):
-        wav_bytes = _make_wav_bytes(210.0, duration_s=0.6)
-        res = self.client.post(
-            "/api/generate-best",
-            data={"text": "صباح الفل يا معلم.", "count": "3"},
-            files={"audio": ("voice.wav", wav_bytes, "audio/wav")},
-        )
-        self.assertEqual(res.status_code, 200)
-        body = res.json()
-        self.assertEqual(len(body["candidates"]), 3)
-        self.assertTrue(body["candidates"][0]["recommended"])
-        # Speaker embedding path passed only once across all 3 candidates
-        self.assertEqual(len(_DUMMY_MODEL.prompt_paths), 1)
-
-    def test_detect_gender_and_upload_limit(self):
-        wav_bytes = _make_wav_bytes(110.0, duration_s=1.0, sr=16000)
-        res = self.client.post(
-            "/api/detect-gender",
-            files={"audio": ("male.wav", wav_bytes, "audio/wav")},
-        )
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["gender"], "male")
-
-        # Temporarily shrink upload cap to verify oversized upload rejection
-        orig_cap = masri_app.MAX_UPLOAD_BYTES
-        masri_app.MAX_UPLOAD_BYTES = 128
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
+            tmp.write(wav_bytes)
+            ref_path = tmp.name
         try:
-            res_big = self.client.post(
-                "/api/generate",
-                data={"text": "أهلاً"},
-                files={"audio": ("big.wav", wav_bytes, "audio/wav")},
-            )
-            self.assertEqual(res_big.status_code, 400)
+            sr, pcm = masri_app.synthesize_gradio("إزيك يا باشا، عامل إيه؟", ref_path)
+            self.assertEqual(sr, 24000)
+            self.assertEqual(pcm.dtype, np.int16)
+            self.assertGreater(len(pcm), 0)
         finally:
-            masri_app.MAX_UPLOAD_BYTES = orig_cap
+            os.unlink(ref_path)
 
-    def test_returns_503_when_model_unavailable(self):
+    def test_raises_when_model_unavailable(self):
         masri_app.MODEL = None
         masri_app._MODEL_LOAD_ERROR = "Checkpoint missing"
-        res = self.client.post("/api/generate", data={"text": "أهلاً"})
-        self.assertEqual(res.status_code, 503)
+        with self.assertRaises(RuntimeError):
+            masri_app.synthesize_gradio("أهلاً", None)
 
 
 if __name__ == "__main__":
