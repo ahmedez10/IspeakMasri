@@ -21,7 +21,7 @@ jobs:
 
     env:
       MODAL_TOKEN_ID: ${{ secrets.N_TOKEN }}
-      MODAL_TOKEN_SECRET: ${{ secrets.ak-LaUcg27NZKJBgTI4RwVxrJ }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
 
     steps:
       - name: Checkout repository
@@ -38,4 +38,4 @@ jobs:
           pip install modal
 
       - name: Deploy application
-        run: modal deploy app.py
+        run: modal deploy modal_app.py
