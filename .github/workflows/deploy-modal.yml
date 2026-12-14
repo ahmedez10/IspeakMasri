@@ -23,6 +23,7 @@ jobs:
     env:
       MODAL_TOKEN_ID: ${{ secrets.N_TOKEN }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_TRACEBACK: "1"
 
     steps:
       - name: Checkout repository
@@ -41,8 +42,7 @@ jobs:
       - name: Check Modal CLI
         run: |
           modal --version
-          modal deploy --help
 
-      - name: Deploy application
+      - name: Deploy IspeakMasri
         run: |
           modal deploy modal_app.py
