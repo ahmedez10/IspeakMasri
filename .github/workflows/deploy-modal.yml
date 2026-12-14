@@ -39,10 +39,40 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --upgrade modal
 
-      - name: Check Modal CLI
+      - name: Validate Modal credentials
         run: |
-          modal --version
+          python - <<'PY'
+          import os
+          import sys
+
+          variables = [
+              "MODAL_TOKEN_ID",
+              "MODAL_TOKEN_SECRET"
+          ]
+
+          failed = False
+
+          for name in variables:
+              value = os.environ.get(name, "")
+
+              if not value:
+                  print(f"FAIL: {name} is empty")
+                  failed = True
+              elif not value.isascii():
+                  print(f"FAIL: {name} contains non-ASCII characters")
+                  failed = True
+              elif not value.isprintable() or any(c.isspace() for c in value):
+                  print(f"FAIL: {name} contains whitespace or control characters")
+                  failed = True
+              else:
+                  print(f"PASS: {name} format is valid")
+
+          if failed:
+              sys.exit(1)
+          PY
+
+      - name: Check Modal CLI
+        run: modal --version
 
       - name: Deploy IspeakMasri
-        run: |
-          modal deploy modal_app.py
+        run: modal deploy modal_app.py
