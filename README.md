@@ -69,6 +69,13 @@ The synthesis core lives in [`src/chatterbox/mtl_tts.py`](src/chatterbox/mtl_tts
    ```
    Open **http://localhost:7860** in your browser.
 
+## Deployment
+
+Netlify publishes the prebuilt `static/` frontend without installing the Python
+inference dependencies. It does not run FastAPI or serve the `/api/*` endpoints.
+To use voice generation and the other API-backed controls, serve the UI through
+FastAPI locally or through the separate GPU deployment defined in `modal_app.py`.
+
 ---
 
 ## Project Structure
